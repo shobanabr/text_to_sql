@@ -1,4 +1,6 @@
 CREATE DATABASE shopping_orders;
+
+CREATE DATABASE shopping_orders;
 SELECT current_database();
 SELECT datname FROM pg_database ORDER BY datname;
 

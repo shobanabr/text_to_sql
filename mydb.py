@@ -1,4 +1,6 @@
 from functools import lru_cache
+import re
+import os
 
 import pandas as pd
 from sqlalchemy import create_engine, inspect, text
@@ -6,21 +8,43 @@ import pandas as pd
 import dataframe_image as dfi
 from fpdf import FPDF
 
-#postgresql+psycopg://USERNAME:PASSWORD@HOST:PORT/DATABASE
-
+# Prefer a dedicated read-only database account. DATABASE_URL is recommended.
 engine = create_engine(
-    "postgresql+psycopg://postgres:@localhost:5432/postgres"
+    os.getenv(
+        "DATABASE_URL",
+        "postgresql+psycopg://postgres:@localhost:5432/postgres",
+    )
+)
+
+READ_ONLY_STATEMENTS = re.compile(
+    r"^\s*(SELECT|WITH|SHOW|EXPLAIN|VALUES|TABLE)\b",
+    re.IGNORECASE,
 )
 
 
 def execute_query(query, db_name=None):
+    if not isinstance(query, str) or not query.strip():
+        raise ValueError("Query must be a non-empty SQL string.")
+
+    normalized_query = query.strip().rstrip(";").strip()
+    if not READ_ONLY_STATEMENTS.match(normalized_query):
+        raise ValueError("Only read-only queries are allowed.")
+
     # Connect to the requested database, or the default one
     db_engine = engine if db_name is None else create_engine(
         engine.url.set(database=db_name)
     )
     try:
         with db_engine.connect() as conn:
-            return pd.read_sql(text(query), conn)
+            transaction = conn.begin()
+            try:
+                conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+                result = pd.read_sql(text(normalized_query), conn)
+                transaction.commit()
+                return result
+            except Exception:
+                transaction.rollback()
+                raise
     finally:
         if db_name is not None:
             db_engine.dispose()

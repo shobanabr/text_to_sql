@@ -1,5 +1,4 @@
 openai
-anthropic
 python-dotenv
 psycopg[binary]
 streamlit

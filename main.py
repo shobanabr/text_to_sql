@@ -1,15 +1,12 @@
-from anyio import Path
 from openai import OpenAI
 from dotenv import load_dotenv
 import os
 import streamlit as st
-import tempfile
 
 load_dotenv()
 
-#my_key = os.getenv('OPENAI_API_KEY')
-# client = OpenAI()
-
+def _quote_identifier(identifier: str) -> str:
+    return '"' + identifier.replace('"', '""') + '"'
 
 def question_to_sql(question: str, schema: dict, database: str,
                     schema_name: str, samples: dict) -> str:
@@ -17,36 +14,55 @@ def question_to_sql(question: str, schema: dict, database: str,
     key = question.strip().lower().rstrip("?.")
     for q, sql in samples.items():
         if key == q.lower():
-            print(f"Using sample query for question: {question!r}")
             return sql
 
-    # 2) LLM (needs ANTHROPIC_API_KEY)
-    api_key = os.getenv("ANTHROPIC_API_KEY")
+    # 2) LLM (needs OPENAI_API_KEY)
+    api_key = os.getenv("OPENAI_API_KEY")
     if not api_key:
         raise RuntimeError(
-            "Set ANTHROPIC_API_KEY to answer free-form questions, or choose a sample query."
+            "Set OPENAI_API_KEY to answer free-form questions, or choose a sample query."
         )
-    import anthropic
-
-    ddl = "\n".join(
-        f"{t}({', '.join(f'{c[0]} {c[1]}' for c in cols)})" for t, cols in schema.items()
+    table_definitions = []
+    for qualified_table, columns in schema.items():
+        table_schema, separator, table_name = qualified_table.partition(".")
+        if not separator:
+            raise ValueError(f"Schema metadata contains an unqualified table: {qualified_table}")
+        column_definitions = ", ".join(
+            f"{_quote_identifier(name)} {data_type}"
+            for name, data_type, *_ in columns
+        )
+        table_definitions.append(
+            f"TABLE {_quote_identifier(table_schema)}."
+            f"{_quote_identifier(table_name)} ({column_definitions})"
+        )
+    ddl = "\n".join(table_definitions)
+    available_schemas = sorted(
+        {table.partition(".")[0] for table in schema}
     )
-    client = anthropic.Anthropic(api_key=api_key)
-    msg = client.messages.create(
-        model="claude-sonnet-5-5",
+    client = OpenAI(api_key=api_key)
+    print("LLM invoked for question:", question)
+    response = client.chat.completions.create(
+        model=os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
         max_tokens=500,
-        system=(
-            "You translate questions into a single read-only PostgreSQL SELECT query. "
-            f"Only query database {database!r} and schema {schema_name!r}; "
-            "do not reference any other schema. "
-            "Return ONLY the SQL, no markdown, no explanation.\nSchema:\n" + ddl
-        ),
-        messages=[{"role": "user", "content": question}],
+        messages=[
+            {
+                "role": "system",
+                "content": (
+                    "You translate questions into a single read-only PostgreSQL SELECT query. "
+                    f"Only query database {database!r}. Available schemas: "
+                    f"{', '.join(available_schemas)}. The UI-selected schema "
+                    f"{schema_name!r} is only a display preference, not a query restriction. "
+                    "Choose the schema based on the table that contains the requested data. "
+                    "The table definitions below are authoritative: use only the exact "
+                    "fully qualified table and column names listed. Never invent, rename, "
+                    "or pluralize a table or column, and fully qualify every table reference. "
+                    "Return ONLY the SQL, no markdown, no explanation.\nSchema:\n" + ddl
+                ),
+            },
+            {"role": "user", "content": question},
+        ],
     )
-    return msg.content[0].text.strip().strip("`").replace("sql\n", "", 1).strip()
-
-
-
+    return response.choices[0].message.content.strip().strip("`").replace("sql\n", "", 1).strip()
 
 if __name__ == "__main__":
     app = st.App("streamlit_app.py")
